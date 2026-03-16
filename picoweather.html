@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PicoWeather Config</title>
+    <style>
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0f172a;color:#e2e8f0;min-height:100vh;padding:1.5rem 1rem}
+        .container{max-width:500px;margin:0 auto}
+        h1{font-size:1.5rem;margin-bottom:.15rem;color:#38bdf8}
+        .subtitle{color:#64748b;margin-bottom:1.5rem;font-size:.85rem}
+        .search-box{position:relative;margin-bottom:1.25rem}
+        #city-search{width:100%;padding:.65rem .85rem;background:#1e293b;border:1px solid #334155;border-radius:10px;color:#e2e8f0;font-size:.95rem;outline:none}
+        #city-search:focus{border-color:#38bdf8}
+        #city-search::placeholder{color:#475569}
+        .search-results{position:absolute;top:100%;left:0;right:0;background:#1e293b;border:1px solid #334155;border-radius:0 0 10px 10px;max-height:220px;overflow-y:auto;z-index:10;display:none}
+        .search-result{padding:.5rem .85rem;cursor:pointer;border-bottom:1px solid #334155;display:flex;justify-content:space-between;align-items:center}
+        .search-result:hover{background:#334155}
+        .search-result:last-child{border-bottom:none}
+        .result-name{font-size:.85rem}
+        .result-detail{font-size:.7rem;color:#64748b}
+        .section-title{font-size:.8rem;color:#64748b;text-transform:uppercase;letter-spacing:.05em;margin-bottom:.6rem}
+        .city-list{list-style:none}
+        .city-item{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:.6rem .85rem;margin-bottom:.4rem;display:flex;justify-content:space-between;align-items:center}
+        .city-info h3{font-size:.9rem;font-weight:500}
+        .city-meta{font-size:.7rem;color:#64748b;margin-top:.1rem}
+        .btn-remove{background:none;border:none;color:#ef4444;cursor:pointer;font-size:1.1rem;padding:.2rem .4rem;border-radius:6px;opacity:.6}
+        .btn-remove:hover{opacity:1;background:rgba(239,68,68,.1)}
+        .btn-save{width:100%;padding:.65rem;background:#38bdf8;color:#0f172a;border:none;border-radius:8px;font-size:.95rem;font-weight:600;cursor:pointer;margin-top:.75rem}
+        .btn-save:hover{background:#7dd3fc}
+        .btn-save:disabled{background:#334155;color:#64748b;cursor:not-allowed}
+        .status{text-align:center;padding:.4rem;border-radius:6px;margin-top:.6rem;font-size:.8rem;display:none}
+        .status.success{display:block;background:rgba(34,197,94,.15);color:#22c55e}
+        .status.error{display:block;background:rgba(239,68,68,.15);color:#ef4444}
+        .status.info{display:block;background:rgba(56,189,248,.15);color:#38bdf8}
+        .empty-state{text-align:center;padding:1.5rem;color:#475569;font-size:.85rem}
+        .ip-bar{font-size:.75rem;color:#475569;margin-bottom:1rem;text-align:right}
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>PicoWeather</h1>
+    <p class="subtitle">Configure cities for your weather station</p>
+    <div class="ip-bar" id="ip-bar"></div>
+
+    <div class="search-box">
+        <input type="text" id="city-search" placeholder="Search for a city to add...">
+        <div class="search-results" id="search-results"></div>
+    </div>
+
+    <p class="section-title">Cities (<span id="city-count">0</span>/10)</p>
+    <ul class="city-list" id="city-list">
+        <li class="empty-state">Loading...</li>
+    </ul>
+
+    <button class="btn-save" id="btn-save" onclick="saveCities()">Save</button>
+    <div class="status" id="status"></div>
+</div>
+<script>
+let cities=[];
+let searchTimeout=null;
+
+function getTimezoneInfo(tz){
+    try{
+        const jan=new Date(2024,0,15,12,0,0),jul=new Date(2024,6,15,12,0,0);
+        const janUTC=new Date(jan.toLocaleString('en-US',{timeZone:'UTC'}));
+        const janTZ=new Date(jan.toLocaleString('en-US',{timeZone:tz}));
+        const julUTC=new Date(jul.toLocaleString('en-US',{timeZone:'UTC'}));
+        const julTZ=new Date(jul.toLocaleString('en-US',{timeZone:tz}));
+        const janOff=(janTZ-janUTC)/60000,julOff=(julTZ-julUTC)/60000;
+        const dst=janOff!==julOff;
+        const std=Math.min(janOff,julOff);
+        return{utc_offset_hours:Math.trunc(std/60),utc_offset_minutes:Math.abs(std%60),uses_dst:dst};
+    }catch(e){return{utc_offset_hours:0,utc_offset_minutes:0,uses_dst:false}}
+}
+
+function fmtOff(h,m){
+    const s=h>=0?'+':'-';
+    return m>0?'UTC'+s+Math.abs(h)+':'+String(m).padStart(2,'0'):'UTC'+s+Math.abs(h);
+}
+
+const states={'Alabama':'AL','Alaska':'AK','Arizona':'AZ','Arkansas':'AR','California':'CA','Colorado':'CO','Connecticut':'CT','Delaware':'DE','Florida':'FL','Georgia':'GA','Hawaii':'HI','Idaho':'ID','Illinois':'IL','Indiana':'IN','Iowa':'IA','Kansas':'KS','Kentucky':'KY','Louisiana':'LA','Maine':'ME','Maryland':'MD','Massachusetts':'MA','Michigan':'MI','Minnesota':'MN','Mississippi':'MS','Missouri':'MO','Montana':'MT','Nebraska':'NE','Nevada':'NV','New Hampshire':'NH','New Jersey':'NJ','New Mexico':'NM','New York':'NY','North Carolina':'NC','North Dakota':'ND','Ohio':'OH','Oklahoma':'OK','Oregon':'OR','Pennsylvania':'PA','Rhode Island':'RI','South Carolina':'SC','South Dakota':'SD','Tennessee':'TN','Texas':'TX','Utah':'UT','Vermont':'VT','Virginia':'VA','Washington':'WA','West Virginia':'WV','Wisconsin':'WI','Wyoming':'WY','District of Columbia':'DC'};
+
+document.getElementById('city-search').addEventListener('input',function(){
+    const q=this.value.trim();
+    clearTimeout(searchTimeout);
+    if(q.length<2){document.getElementById('search-results').style.display='none';return}
+    searchTimeout=setTimeout(()=>searchCities(q),350);
+});
+
+async function searchCities(q){
+    const r=document.getElementById('search-results');
+    try{
+        const resp=await fetch('https://geocoding-api.open-meteo.com/v1/search?name='+encodeURIComponent(q)+'&count=8&language=en&format=json');
+        const data=await resp.json();
+        if(!data.results||!data.results.length){r.innerHTML='<div class="search-result"><span class="result-name">No results</span></div>';r.style.display='block';return}
+        r.innerHTML=data.results.map(c=>{
+            const detail=[c.admin1||'',c.country||''].filter(Boolean).join(', ');
+            return '<div class="search-result" onclick=\'addCity('+JSON.stringify({name:c.name,admin1:c.admin1||'',country:c.country||'',cc:c.country_code||'',lat:Math.round(c.latitude*100)/100,lon:Math.round(c.longitude*100)/100,tz:c.timezone||'UTC'}).replace(/'/g,"&#39;")+')\'>'+
+            '<div><div class="result-name">'+c.name+'</div><div class="result-detail">'+detail+'</div></div>'+
+            '<div class="result-detail">'+c.latitude.toFixed(2)+', '+c.longitude.toFixed(2)+'</div></div>';
+        }).join('');
+        r.style.display='block';
+    }catch(e){r.innerHTML='<div class="search-result"><span class="result-name">Search error</span></div>';r.style.display='block'}
+}
+
+function addCity(r){
+    if(cities.length>=10){showStatus('Max 10 cities','error');return}
+    if(cities.some(c=>c.latitude===r.lat&&c.longitude===r.lon)){showStatus('Already added','error');return}
+    let dn=r.cc==='US'&&r.admin1?r.name+', '+(states[r.admin1]||r.admin1):r.name+', '+r.country;
+    const tz=getTimezoneInfo(r.tz);
+    cities.push({name:r.name,display_name:dn,latitude:r.lat,longitude:r.lon,utc_offset_hours:tz.utc_offset_hours,utc_offset_minutes:tz.utc_offset_minutes,uses_dst:tz.uses_dst});
+    render();
+    document.getElementById('city-search').value='';
+    document.getElementById('search-results').style.display='none';
+}
+
+function removeCity(i){cities.splice(i,1);render()}
+
+function render(){
+    const list=document.getElementById('city-list');
+    document.getElementById('city-count').textContent=cities.length;
+    document.getElementById('btn-save').disabled=false;
+    if(!cities.length){list.innerHTML='<li class="empty-state">No cities. Search above to add.</li>';return}
+    list.innerHTML=cities.map((c,i)=>'<li class="city-item"><div class="city-info"><h3>'+c.display_name+'</h3><div class="city-meta">'+c.latitude+', '+c.longitude+' &middot; '+fmtOff(c.utc_offset_hours,c.utc_offset_minutes)+(c.uses_dst?' (DST)':'')+'</div></div><button class="btn-remove" onclick="removeCity('+i+')">&times;</button></li>').join('');
+}
+
+async function loadCities(){
+    try{
+        const resp=await fetch('/api/cities');
+        cities=await resp.json();
+        render();
+    }catch(e){
+        document.getElementById('city-list').innerHTML='<li class="empty-state">Could not load cities</li>';
+    }
+}
+
+async function saveCities(){
+    showStatus('Saving...','info');
+    try{
+        const resp=await fetch('/api/cities',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cities)});
+        const data=await resp.json();
+        if(data.ok)showStatus('Saved! Display will update shortly.','success');
+        else showStatus('Error: '+(data.error||'unknown'),'error');
+    }catch(e){showStatus('Save failed: '+e.message,'error')}
+}
+
+function showStatus(msg,type){const el=document.getElementById('status');el.textContent=msg;el.className='status '+type}
+
+document.addEventListener('click',e=>{if(!e.target.closest('.search-box'))document.getElementById('search-results').style.display='none'});
+
+document.getElementById('ip-bar').textContent='Connected to '+location.host;
+loadCities();
+</script>
+</body>
+</html>
